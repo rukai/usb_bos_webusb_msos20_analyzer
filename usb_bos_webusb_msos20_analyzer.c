@@ -60,17 +60,18 @@ static void uuid_to_string(const uint8_t *uuid, char *str) {
             uuid[10], uuid[11], uuid[12], uuid[13], uuid[14], uuid[15]);
 }
 
-static void parse_bos_descriptor(unsigned char *data, int length) {
+static uint8_t parse_bos_descriptor(unsigned char *data, int length) {
     int offset = 0;
     int error_count = 0;
     int warning_count = 0;
+    uint8_t ms_vendor_code = 0;
     
     printf("=== BOS Descriptor Analysis ===\n");
     printf("Total BOS length: %d bytes\n\n", length);
     
     if (length < 5) {
         printf(COLOR_RED "ERROR: BOS descriptor too short (%d bytes, minimum 5)\n" COLOR_RESET, length);
-        return;
+        return 0;
     }
     
     const struct usb_bos_descriptor *bos = (const struct usb_bos_descriptor *)data;
@@ -150,13 +151,13 @@ static void parse_bos_descriptor(unsigned char *data, int length) {
                                          (data[offset + sizeof(struct usb_plat_dev_cap_descriptor) + 3] << 24);
                     uint16_t desc_set_len = data[offset + sizeof(struct usb_plat_dev_cap_descriptor) + 4] |
                                           (data[offset + sizeof(struct usb_plat_dev_cap_descriptor) + 5] << 8);
-                    uint8_t vendor_code = data[offset + sizeof(struct usb_plat_dev_cap_descriptor) + 6];
+                    ms_vendor_code = data[offset + sizeof(struct usb_plat_dev_cap_descriptor) + 6];
                     uint8_t alt_enum = data[offset + sizeof(struct usb_plat_dev_cap_descriptor) + 7];
                     
                     printf("    MS OS 2.0 Data:\n");
                     printf("      dwWindowsVersion: 0x%08x\n", win_version);
                     printf("      wMSOSDescriptorSetTotalLength: %d\n", desc_set_len);
-                    printf("      bMS_VendorCode: 0x%02x\n", vendor_code);
+                    printf("      bMS_VendorCode: 0x%02x\n", ms_vendor_code);
                     printf("      bAltEnumCode: %d\n", alt_enum);
                     
                     if (win_version != 0x06030000) {
@@ -187,6 +188,7 @@ static void parse_bos_descriptor(unsigned char *data, int length) {
         printf("✗ BOS descriptor has %d error(s) and %d warning(s)\n", error_count, warning_count);
     }
     printf("\n");
+    return ms_vendor_code;
 }
 
 static void parse_webusb_url_descriptor(const unsigned char *data, int length) {
@@ -565,6 +567,7 @@ int main(int argc, const char * const argv[]) {
     result = libusb_control_transfer(handle, LIBUSB_ENDPOINT_IN, LIBUSB_REQUEST_GET_DESCRIPTOR, 
                                    (USB_DT_BOS << 8), 0, buffer, sizeof(buffer), 5000);
     
+    uint8_t ms_vendor_code = 0;
     if (result > 0) {
         printf("SUCCESS: BOS descriptor retrieved (%d bytes)\n\n", result);
         
@@ -578,7 +581,7 @@ int main(int argc, const char * const argv[]) {
         printf("\n");
         
         // Parse BOS descriptor
-        parse_bos_descriptor(buffer, result);
+        ms_vendor_code = parse_bos_descriptor(buffer, result);
         
         // Extract WebUSB vendor code and landing page index for later use
         uint8_t webusb_vendor_code = 0;
@@ -648,13 +651,13 @@ int main(int argc, const char * const argv[]) {
     memset(buffer, 0, sizeof(buffer));
     printf("Sending MS OS 2.0 descriptor request...\n");
     printf("  bmRequestType: 0xC0 (IN, VENDOR, DEVICE)\n");
-    printf("  bRequest: 0x02 (MS OS vendor code)\n");
+    printf("  bRequest: 0x%02x (MS OS vendor code)\n", ms_vendor_code);
     printf("  wValue: 0x0000\n");
     printf("  wIndex: 0x0007 (MS_OS_20_DESCRIPTOR_INDEX)\n");
     printf("  wLength: %zu (buffer size)\n\n", sizeof(buffer));
 
     // Test MS OS 2.0 descriptor request
-    result = libusb_control_transfer(handle, 0xC0, 0x02, 0x0000, 0x0007, buffer, sizeof(buffer), 5000);
+    result = libusb_control_transfer(handle, 0xC0, ms_vendor_code, 0x0000, 0x0007, buffer, sizeof(buffer), 5000);
 
     if (result > 0) {
         printf("SUCCESS: MS OS 2.0 descriptor retrieved (%d bytes)\n\n", result);
@@ -684,7 +687,7 @@ int main(int argc, const char * const argv[]) {
         switch (result) {
             case LIBUSB_ERROR_PIPE:
                 printf("  Device returned STALL - likely doesn't support MS OS 2.0 descriptors\n");
-                printf("  or the vendor code (0x02) is incorrect\n");
+                printf("  or the vendor code (0x%02x) is incorrect\n", ms_vendor_code);
                 break;
             case LIBUSB_ERROR_TIMEOUT:
                 printf("  Request timed out - device may be unresponsive\n");
